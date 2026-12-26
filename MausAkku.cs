@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -288,7 +289,27 @@ static class Painter
         return i >= 0 ? Colors[i] : lightTaskbar ? Color.FromArgb(26, 26, 26) : Color.White;
     }
 
-    // Maus-Symbol und Prozentzahl, bis 20 % rot, beim Laden mit Blitz.
+    static Color Rainbow(double hue, int alpha)
+    {
+        Func<double, int> part = shift =>
+        {
+            double h = ((hue + shift) % 1 + 1) % 1 * 6;
+            return (int)(70 + 185 * Math.Max(0, Math.Min(1, Math.Abs(h - 3) - 1))); // aufgehellt, damit Blau lesbar bleibt
+        };
+        return Color.FromArgb(alpha, part(0), part(2 / 3.0), part(1 / 3.0));
+    }
+
+    // Blitz: Regenbogen läuft in 3 s durch, die Helligkeit pulsiert alle 1,5 s.
+    static Brush BoltBrush(int height, float u)
+    {
+        double t = (Environment.TickCount & int.MaxValue) / 1000.0;
+        int alpha = (int)(255 * (0.7 + 0.3 * Math.Sin(t * 2 * Math.PI / 1.5)));
+        var area = new RectangleF(0, height / 2f - 8 * u, 1, 16 * u);
+        return new LinearGradientBrush(area, Rainbow(t / 3, alpha), Rainbow(t / 3 + 0.3, alpha), 90f)
+            { WrapMode = WrapMode.TileFlipXY };
+    }
+
+    // Maus-Symbol und Prozentzahl, bis 20 % rot, beim Laden mit Regenbogen-Blitz.
     public static Bitmap Draw(BatteryInfo info, int height, bool lightTaskbar, Color color)
     {
         float u = height / 48f; // 48 Pixel = Taskleiste bei 100 % Skalierung
@@ -298,7 +319,6 @@ static class Painter
         var bmp = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
         using (var g = Graphics.FromImage(bmp))
         using (var icon = new Font("Segoe Fluent Icons", 18 * u, GraphicsUnit.Pixel))
-        using (var bolt = new Font("Segoe Fluent Icons", 12 * u, GraphicsUnit.Pixel))
         using (var font = new Font("Segoe UI Semibold", 15 * u, GraphicsUnit.Pixel))
         using (var brush = new SolidBrush(color))
         using (var format = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center })
@@ -309,7 +329,15 @@ static class Painter
             g.DrawString(info == null ? "– %" : info.Percent + " %", font, brush,
                 new RectangleF(26 * u, 0, width - 26 * u, height), format);
             if (info != null && info.Charging)
-                g.DrawString("\uE945", bolt, brush, new RectangleF(75 * u, 0, 17 * u, height), format);
+            {
+                float x = 74 * u, y = height / 2f - 8 * u;
+                var shape = new[] {
+                    new PointF(x + 7 * u, y), new PointF(x, y + 9 * u), new PointF(x + 4.5f * u, y + 9 * u),
+                    new PointF(x + 3 * u, y + 16 * u), new PointF(x + 11 * u, y + 6 * u), new PointF(x + 6 * u, y + 6 * u)
+                };
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var rainbow = BoltBrush(height, u)) g.FillPolygon(rainbow, shape);
+            }
         }
         return bmp;
     }
@@ -322,6 +350,7 @@ class TaskbarWindow : Form
     const string RunName = "MausAkku";
     readonly System.Windows.Forms.Timer readTimer = new System.Windows.Forms.Timer();
     readonly System.Windows.Forms.Timer placeTimer = new System.Windows.Forms.Timer();
+    readonly System.Windows.Forms.Timer boltTimer = new System.Windows.Forms.Timer();
     readonly ToolStripMenuItem autostart = new ToolStripMenuItem("Mit Windows starten");
     readonly ContextMenuStrip menu = new ContextMenuStrip();
     readonly ToolTip tip = new ToolTip();
@@ -369,6 +398,8 @@ class TaskbarWindow : Form
 
         readTimer.Interval = 60000;
         readTimer.Tick += (s, e) => ReadBattery();
+        boltTimer.Interval = 50;
+        boltTimer.Tick += (s, e) => Render();
         placeTimer.Interval = 200;
         placeTimer.Tick += (s, e) => Place();
     }
@@ -409,6 +440,7 @@ class TaskbarWindow : Form
         else if (shown)
             Native.ShowWindow(Handle, 0);
         shown = visible;
+        boltTimer.Enabled = visible && last != null && last.Charging; // nur animieren, wenn man es sieht
     }
 
     bool Update(Native.Rect r)
