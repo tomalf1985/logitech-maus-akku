@@ -299,13 +299,13 @@ static class Painter
         return Color.FromArgb(alpha, part(0), part(2 / 3.0), part(1 / 3.0));
     }
 
-    // Blitz: Regenbogen läuft in 3 s durch, die Helligkeit pulsiert alle 1,5 s.
+    // Blitz: Regenbogen läuft in 8 s durch, die Helligkeit pulsiert alle 4 s.
     static Brush BoltBrush(int height, float u)
     {
         double t = (Environment.TickCount & int.MaxValue) / 1000.0;
-        int alpha = (int)(255 * (0.7 + 0.3 * Math.Sin(t * 2 * Math.PI / 1.5)));
+        int alpha = (int)(255 * (0.7 + 0.3 * Math.Sin(t * 2 * Math.PI / 4)));
         var area = new RectangleF(0, height / 2f - 8 * u, 1, 16 * u);
-        return new LinearGradientBrush(area, Rainbow(t / 3, alpha), Rainbow(t / 3 + 0.3, alpha), 90f)
+        return new LinearGradientBrush(area, Rainbow(t / 8, alpha), Rainbow(t / 8 + 0.3, alpha), 90f)
             { WrapMode = WrapMode.TileFlipXY };
     }
 
