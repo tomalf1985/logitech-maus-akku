@@ -54,9 +54,10 @@ static class Native
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Pt p);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
-    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string c, string n);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hgt, uint flags);
     [DllImport("user32.dll")] public static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dst, ref Pt pos, ref Pt size, IntPtr src, ref Pt srcPos, int key, ref int blend, int flags);
     [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
@@ -343,7 +344,74 @@ static class Painter
     }
 }
 
-// Kleines Feld, das links auf der Taskleiste liegt.
+// Das sichtbare Feld, ein Kindfenster der Taskleiste. Ein eigenes Fenster über der Taskleiste genügt nicht:
+// Bei offenen Schnelleinstellungen (Ton, WLAN) hebt Windows die Taskleiste über alle normalen Fenster.
+class Strip : Control
+{
+    readonly IntPtr taskbar;
+
+    public Strip(IntPtr taskbar)
+    {
+        this.taskbar = taskbar;
+        Cursor = Cursors.Hand;
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var p = base.CreateParams;
+            p.Style = 0x54000000;             // Child, Visible, ClipSiblings
+            p.ExStyle = 0x80000 | 0x08000000; // Layered (als Kind nur mit MausAkku.manifest), NoActivate
+            p.Parent = taskbar;
+            return p;
+        }
+    }
+}
+
+// Hinweistext. Der ToolTip von Windows Forms erscheint über einem Kindfenster der Taskleiste nicht.
+class Tip : NativeWindow
+{
+    [StructLayout(LayoutKind.Sequential)]
+    struct Info
+    {
+        public int Size, Flags;
+        public IntPtr Window, Id;
+        public Native.Rect Area;
+        public IntPtr Instance, Text;
+    }
+
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, ref Info info);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+    readonly IntPtr target;
+
+    public Tip(IntPtr target)
+    {
+        this.target = target;
+        CreateHandle(new CreateParams { ClassName = "tooltips_class32", Style = unchecked((int)0x80000001), ExStyle = 0x8 }); // Popup + AlwaysTip, TopMost
+        Send(0x432, 0, ""); // TTM_ADDTOOL
+    }
+
+    void Send(int msg, int w, string text)
+    {
+        IntPtr chars = Marshal.StringToHGlobalUni(text);
+        // IdIsHwnd, Track, Absolute
+        var info = new Info { Size = Marshal.SizeOf(typeof(Info)), Flags = 0x1 | 0x20 | 0x80, Window = target, Id = target, Text = chars };
+        SendMessage(Handle, msg, new IntPtr(w), ref info);
+        Marshal.FreeHGlobal(chars);
+    }
+
+    public void Show(string text, int x, int y)
+    {
+        Send(0x439, 0, text); // TTM_UPDATETIPTEXT
+        SendMessage(Handle, 0x412, IntPtr.Zero, new IntPtr(y << 16 | x & 0xFFFF)); // TTM_TRACKPOSITION
+        Send(0x411, 1, text); // TTM_TRACKACTIVATE
+    }
+
+    public void Hide() { Send(0x411, 0, ""); }
+}
+
+// Unsichtbares Hauptfenster: hält das Feld auf der Taskleiste, liest den Akku und zeigt das Menü.
 class TaskbarWindow : Form
 {
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -353,18 +421,19 @@ class TaskbarWindow : Form
     readonly System.Windows.Forms.Timer boltTimer = new System.Windows.Forms.Timer();
     readonly ToolStripMenuItem autostart = new ToolStripMenuItem("Mit Windows starten");
     readonly ContextMenuStrip menu = new ContextMenuStrip();
-    readonly ToolTip tip = new ToolTip();
+    Tip tip;
+    Strip strip;
+    string tipText = "Maus-Akku wird gelesen …";
     BatteryInfo last;
     DateTime lastTime;
     Native.Rect bar;
     Color color;
-    bool light, busy, shown;
+    bool light, busy;
 
     public TaskbarWindow()
     {
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
-        StartPosition = FormStartPosition.Manual;
         Text = "Maus-Akku";
 
         for (int i = 0; i < Painter.Colors.Length; i++)
@@ -387,14 +456,6 @@ class TaskbarWindow : Form
             for (int i = 0; i < Painter.Colors.Length; i++)
                 ((ToolStripMenuItem)menu.Items[i]).Checked = i == Painter.ColorIndex();
         };
-        Cursor = Cursors.Hand;
-        MouseUp += (s, e) =>
-        {
-            Native.SetForegroundWindow(Handle); // sonst schließt das Menü nicht beim Klick daneben
-            menu.Show(new Point(Left, Top), ToolStripDropDownDirection.AboveRight);
-        };
-        tip.ShowAlways = true;
-        tip.SetToolTip(this, "Maus-Akku wird gelesen …");
 
         readTimer.Interval = 60000;
         readTimer.Tick += (s, e) => ReadBattery();
@@ -409,14 +470,12 @@ class TaskbarWindow : Form
         get
         {
             var p = base.CreateParams;
-            p.ExStyle |= 0x80000 | 0x80 | 0x8 | 0x08000000; // Layered, ToolWindow, TopMost, NoActivate
+            p.ExStyle |= 0x80; // ToolWindow: nicht in Alt+Tab
             return p;
         }
     }
 
-    protected override bool ShowWithoutActivation { get { return true; } }
-
-    // Sichtbarkeit steuert allein Place().
+    // Das Hauptfenster selbst bleibt immer unsichtbar.
     protected override void SetVisibleCore(bool value)
     {
         base.SetVisibleCore(false);
@@ -428,50 +487,82 @@ class TaskbarWindow : Form
         ReadBattery();
     }
 
-    // Hält das Feld auf der Taskleiste und blendet es aus, sobald diese verdeckt ist (Vollbild).
+    // Hält das Feld in der Taskleiste. Bei Vollbild verschwindet es mit ihr.
     void Place()
     {
         IntPtr taskbar = Native.FindWindow("Shell_TrayWnd", null);
         Native.Rect r;
-        bool visible = taskbar != IntPtr.Zero && Native.GetWindowRect(taskbar, out r) && Update(r)
-                       && TaskbarUncovered(taskbar);
-        if (visible)
-            Native.SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x40); // oben, ohne Fokus
-        else if (shown)
-            Native.ShowWindow(Handle, 0);
-        shown = visible;
-        boltTimer.Enabled = visible && last != null && last.Charging; // nur animieren, wenn man es sieht
+        if (taskbar == IntPtr.Zero || !Native.GetWindowRect(taskbar, out r)) return;
+        if (strip == null || !Native.IsWindow(strip.Handle)) // Start oder Neustart des Explorers
+        {
+            if (!CreateStrip(taskbar)) return;
+            bar = new Native.Rect(); // neu zeichnen
+        }
+        Update(r);
+        KeepInFront(taskbar);
+        boltTimer.Enabled = last != null && last.Charging && TaskbarUncovered(taskbar); // nur animieren, wenn man es sieht
     }
 
-    bool Update(Native.Rect r)
+    bool CreateStrip(IntPtr taskbar)
+    {
+        var next = new Strip(taskbar);
+        try { next.CreateControl(); var h = next.Handle; }
+        catch (System.ComponentModel.Win32Exception) // geht nicht, solange die Schnelleinstellungen offen sind: später noch einmal
+        {
+            next.Dispose();
+            return false;
+        }
+        next.MouseUp += (s, e) =>
+        {
+            Native.SetForegroundWindow(Handle); // sonst schließt das Menü nicht beim Klick daneben
+            menu.Show(new Point(bar.Left + Painter.Left * (bar.Bottom - bar.Top) / 48, bar.Top), ToolStripDropDownDirection.AboveRight);
+        };
+        if (tip != null) tip.DestroyHandle();
+        tip = new Tip(next.Handle);
+        next.MouseHover += (s, e) => tip.Show(tipText, bar.Left + Painter.Left * (bar.Bottom - bar.Top) / 48, bar.Top - (bar.Bottom - bar.Top) / 2);
+        next.MouseLeave += (s, e) => tip.Hide();
+        next.MouseDown += (s, e) => tip.Hide();
+        strip = next;
+        return true;
+    }
+
+    // Der Inhalt der Taskleiste ist ein Geschwisterfenster und darf nicht vor dem Feld liegen.
+    void KeepInFront(IntPtr taskbar)
+    {
+        IntPtr content = Native.FindWindowEx(taskbar, IntPtr.Zero, "Windows.UI.Composition.DesktopWindowContentBridge", null);
+        if (content == IntPtr.Zero) return;
+        for (IntPtr h = Native.GetWindow(strip.Handle, 3); h != IntPtr.Zero; h = Native.GetWindow(h, 3)) // 3 = davor
+            if (h == content)
+            {
+                Native.SetWindowPos(strip.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x1 | 0x2 | 0x10); // nach vorn, ohne Fokus
+                return;
+            }
+    }
+
+    void Update(Native.Rect r)
     {
         bool nowLight = Convert.ToInt32(Registry.GetValue(
             @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
             "SystemUsesLightTheme", 0) ?? 0) == 1;
         Color nowColor = Painter.ChosenColor(nowLight);
-        if (r.Equals(bar) && nowLight == light && nowColor == color) return true;
+        if (r.Equals(bar) && nowLight == light && nowColor == color) return;
         color = nowColor;
         bar = r;
         light = nowLight;
         Render();
-        return true;
     }
 
     // Prüft einen Punkt der Taskleiste direkt neben dem Feld.
     bool TaskbarUncovered(IntPtr taskbar)
     {
         var p = new Native.Pt { X = bar.Left + (Painter.Left + Painter.Width + 8) * (bar.Bottom - bar.Top) / 48, Y = (bar.Top + bar.Bottom) / 2 };
-        IntPtr hit = Native.GetAncestor(Native.WindowFromPoint(p), 2);
-        if (hit == taskbar) return true;
-        uint pid;
-        Native.GetWindowThreadProcessId(hit, out pid);
-        return pid == (uint)System.Diagnostics.Process.GetCurrentProcess().Id; // eigenes Menü
+        return Native.GetAncestor(Native.WindowFromPoint(p), 2) == taskbar;
     }
 
     void Render()
     {
         int height = bar.Bottom - bar.Top;
-        if (height <= 0) return;
+        if (height <= 0 || strip == null || !Native.IsWindow(strip.Handle)) return;
         using (var bmp = Painter.Draw(last, height, light, color))
         {
             IntPtr screen = Native.GetDC(IntPtr.Zero);
@@ -480,11 +571,11 @@ class TaskbarWindow : Form
             IntPtr old = Native.SelectObject(dc, hbmp);
             try
             {
-                var pos = new Native.Pt { X = bar.Left + Painter.Left * height / 48, Y = bar.Top };
+                var pos = new Native.Pt { X = Painter.Left * height / 48, Y = 0 }; // innerhalb der Taskleiste
                 var size = new Native.Pt { X = bmp.Width, Y = bmp.Height };
                 var src = new Native.Pt();
                 int blend = 0x01FF0000; // volle Deckkraft, Alpha pro Pixel
-                Native.UpdateLayeredWindow(Handle, screen, ref pos, ref size, dc, ref src, 0, ref blend, 2);
+                Native.UpdateLayeredWindow(strip.Handle, screen, ref pos, ref size, dc, ref src, 0, ref blend, 2);
             }
             finally
             {
@@ -519,7 +610,7 @@ class TaskbarWindow : Form
         busy = false;
         if (IsDisposed) return;
         readTimer.Interval = last == null ? 5000 : 60000; // bis zum ersten Wert schneller nachfragen
-        tip.SetToolTip(this, text);
+        tipText = text;
         Render();
     }
 

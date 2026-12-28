@@ -25,6 +25,7 @@ Wird der Ordner später verschoben, Schritt 2 und 3 wiederholen.
 | Datei | Aufgabe |
 |---|---|
 | `MausAkku.cs` | das ganze Programm |
+| `MausAkku.manifest` | Windows-Kennung, damit das Feld in der Taskleiste angezeigt wird |
 | `bauen.bat` | erzeugt `MausAkku.exe` |
 | `maus-farbe.txt` | gewählte Farbe, wird automatisch angelegt |
 
