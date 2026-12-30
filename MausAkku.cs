@@ -310,12 +310,16 @@ static class Painter
             { WrapMode = WrapMode.TileFlipXY };
     }
 
-    // Maus-Symbol und Prozentzahl, bis 20 % rot, beim Laden mit Regenbogen-Blitz.
+    const int DimAlpha = 130; // Deckkraft ohne Laden, 255 = volle Helligkeit
+
+    // Maus-Symbol und Prozentzahl: beim Laden hell mit Regenbogen-Blitz, sonst abgedunkelt, bis 20 % hell und rot.
     public static Bitmap Draw(BatteryInfo info, int height, bool lightTaskbar, Color color)
     {
         float u = height / 48f; // 48 Pixel = Taskleiste bei 100 % Skalierung
         if (info != null && info.Percent <= 20 && !info.Charging)
             color = lightTaskbar ? Color.FromArgb(196, 0, 0) : Color.FromArgb(255, 110, 110);
+        else if (info == null || !info.Charging)
+            color = Color.FromArgb(DimAlpha, color);
         int width = (int)(Width * u);
         var bmp = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
         using (var g = Graphics.FromImage(bmp))

@@ -4,7 +4,8 @@ Zeigt unter Windows 11 den Akkustand einer kabellosen Logitech-Maus links in der
 
 - Der Wert wird jede Minute direkt von der Maus gelesen, G HUB ist nicht nötig.
 - Ein Klick auf die Anzeige öffnet das Menü mit der Farbauswahl: Schwarz, Rot, Gelb, Blau oder Pink.
-- Ab 20 % wird die Anzeige rot, beim Laden pulsiert daneben ein Blitz in Regenbogenfarben.
+- Beim Laden leuchtet die Anzeige hell und daneben pulsiert ein Blitz in Regenbogenfarben. Sonst ist sie abgedunkelt.
+- Ab 20 % wird sie rot und ist dann immer hell.
 - Bei Vollbild (Spiele, Videos) blendet sie sich aus.
 - Schläft die Maus, bleibt der letzte Wert stehen. Der Hinweistext zeigt dann, von wann er ist.
 
